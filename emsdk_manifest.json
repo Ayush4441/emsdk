@@ -248,6 +248,17 @@
     "activated_env_windows": "EMSDK_NODE=%installation_dir%/node.exe"
   },
   {
+    "id": "node",
+    "version": "24.19.0",
+    "arch": "s390x",
+    "bitness": 64,
+    "url_linux": "node-v24.19.0-linux-s390x.tar.gz",
+    "activated_path": "%installation_dir%/bin",
+    "activated_path_skip": "node",
+    "activated_cfg": "NODE_JS='%installation_dir%/bin/node'",
+    "activated_env": "EMSDK_NODE=%installation_dir%/bin/node"
+  },
+  {
     "id": "node-big-endian-crosscompile",
     "version": "24.19.0",
     "arch": "x86_64",
@@ -298,37 +309,6 @@
     "url_windows": "https://github.com/Kitware/CMake/releases/download/v4.2.0-rc3/cmake-4.2.0-rc3-windows-arm64.zip",
     "url_linux": "https://github.com/Kitware/CMake/releases/download/v4.2.0-rc3/cmake-4.2.0-rc3-linux-aarch64.tar.gz",
     "url_macos": "https://github.com/Kitware/CMake/releases/download/v4.2.0-rc3/cmake-4.2.0-rc3-macos-universal.tar.gz"
-  },
-
-  {
-    "id": "python",
-    "version": "3.9.2-nuget",
-    "bitness": 64,
-    "arch": "x86_64",
-    "url_windows": "python-3.9.2-4-amd64+pywin32.zip",
-    "activated_cfg": "PYTHON='%installation_dir%/python.exe'",
-    "activated_env": "EMSDK_PYTHON=%installation_dir%/python.exe"
-  },
-  {
-    "id": "python",
-    "version": "3.9.2",
-    "bitness": 64,
-    "arch": "x86_64",
-    "url_windows": "python-3.9.2-1-embed-amd64+pywin32.zip",
-    "url_macos": "python-3.9.2-3-macos-x86_64.tar.gz",
-    "activated_cfg_windows": "PYTHON='%installation_dir%/python.exe'",
-    "activated_env_windows": "EMSDK_PYTHON=%installation_dir%/python.exe",
-    "activated_cfg_macos": "PYTHON='%installation_dir%/bin/python3'",
-    "activated_env_macos": "EMSDK_PYTHON=%installation_dir%/bin/python3;SSL_CERT_FILE=%installation_dir%/lib/python3.9/site-packages/certifi/cacert.pem"
-  },
-  {
-    "id": "python",
-    "version": "3.9.2",
-    "bitness": 64,
-    "arch": "arm64",
-    "url_macos": "python-3.9.2-1-macos-arm64.tar.gz",
-    "activated_cfg": "PYTHON='%installation_dir%/bin/python3'",
-    "activated_env": "EMSDK_PYTHON=%installation_dir%/bin/python3;SSL_CERT_FILE=%installation_dir%/lib/python3.9/site-packages/certifi/cacert.pem"
   },
 
   {
@@ -467,6 +447,106 @@
     "activated_env": "EMTEST_BROWSER=%actual_installation_dir%/%macos_app_bundle_prefix%firefox%.exe%",
     "custom_install_script": "download_firefox",
     "custom_is_installed_script": "is_firefox_installed"
+  },
+
+  {
+    "id": "chrome",
+    "version": "113",
+    "bitness": 64,
+    "url": "downloaded via @puppeteers/browsers script, but a dummy directive is placed here so emsdk understands this Tool to be downloaded from the web",
+    "git_branch": "dummy field, to instruct emsdk to attempt to reinstall this tool even if it is installed, to check for new version",
+    "activated_cfg": "EMSDK_ACTIVATED_TEST_BROWSER=%actual_installation_dir%",
+    "activated_env": "EMTEST_BROWSER=%actual_installation_dir%",
+    "custom_install_script": "download_chrome",
+    "custom_is_installed_script": "is_chrome_installed",
+    "comment": "this is the oldest Chrome version provided by chrome-for-testing, and also first Chrome version that ships with WebGPU"
+  },
+
+  {
+    "id": "chrome",
+    "version": "123",
+    "bitness": 64,
+    "url": "downloaded via @puppeteers/browsers script, but a dummy directive is placed here so emsdk understands this Tool to be downloaded from the web",
+    "git_branch": "dummy field, to instruct emsdk to attempt to reinstall this tool even if it is installed, to check for new version",
+    "activated_cfg": "EMSDK_ACTIVATED_TEST_BROWSER=%actual_installation_dir%",
+    "activated_env": "EMTEST_BROWSER=%actual_installation_dir%",
+    "custom_install_script": "download_chrome",
+    "custom_is_installed_script": "is_chrome_installed"
+  },
+
+  {
+    "id": "chrome",
+    "version": "133",
+    "bitness": 64,
+    "url": "downloaded via @puppeteers/browsers script, but a dummy directive is placed here so emsdk understands this Tool to be downloaded from the web",
+    "git_branch": "dummy field, to instruct emsdk to attempt to reinstall this tool even if it is installed, to check for new version",
+    "activated_cfg": "EMSDK_ACTIVATED_TEST_BROWSER=%actual_installation_dir%",
+    "activated_env": "EMTEST_BROWSER=%actual_installation_dir%",
+    "custom_install_script": "download_chrome",
+    "custom_is_installed_script": "is_chrome_installed",
+    "comment": "this is the first Chrome version that supports Wasm Memory64"
+  },
+
+  {
+    "id": "chrome",
+    "version": "137",
+    "bitness": 64,
+    "url": "downloaded via @puppeteers/browsers script, but a dummy directive is placed here so emsdk understands this Tool to be downloaded from the web",
+    "git_branch": "dummy field, to instruct emsdk to attempt to reinstall this tool even if it is installed, to check for new version",
+    "activated_cfg": "EMSDK_ACTIVATED_TEST_BROWSER=%actual_installation_dir%",
+    "activated_env": "EMTEST_BROWSER=%actual_installation_dir%",
+    "custom_install_script": "download_chrome",
+    "custom_is_installed_script": "is_chrome_installed",
+    "comment": "this is the first Chrome version that supports Wasm Exceptions"
+  },
+
+  {
+    "id": "chrome",
+    "version": "144",
+    "bitness": 64,
+    "url": "downloaded via @puppeteers/browsers script, but a dummy directive is placed here so emsdk understands this Tool to be downloaded from the web",
+    "git_branch": "dummy field, to instruct emsdk to attempt to reinstall this tool even if it is installed, to check for new version",
+    "activated_cfg": "EMSDK_ACTIVATED_TEST_BROWSER=%actual_installation_dir%",
+    "activated_env": "EMTEST_BROWSER=%actual_installation_dir%",
+    "custom_install_script": "download_chrome",
+    "custom_is_installed_script": "is_chrome_installed",
+    "comment": "this is the first Chrome version that supports Growable ArrayBuffers"
+  },
+
+  {
+    "id": "chrome",
+    "version": "150",
+    "bitness": 64,
+    "url": "downloaded via @puppeteers/browsers script, but a dummy directive is placed here so emsdk understands this Tool to be downloaded from the web",
+    "git_branch": "dummy field, to instruct emsdk to attempt to reinstall this tool even if it is installed, to check for new version",
+    "activated_cfg": "EMSDK_ACTIVATED_TEST_BROWSER=%actual_installation_dir%",
+    "activated_env": "EMTEST_BROWSER=%actual_installation_dir%",
+    "custom_install_script": "download_chrome",
+    "custom_is_installed_script": "is_chrome_installed"
+  },
+
+  {
+    "id": "chrome",
+    "version": "stable",
+    "bitness": 64,
+    "url": "downloaded via @puppeteers/browsers script, but a dummy directive is placed here so emsdk understands this Tool to be downloaded from the web",
+    "git_branch": "dummy field, to instruct emsdk to attempt to reinstall this tool even if it is installed, to check for new version",
+    "activated_cfg": "EMSDK_ACTIVATED_TEST_BROWSER=%actual_installation_dir%",
+    "activated_env": "EMTEST_BROWSER=%actual_installation_dir%",
+    "custom_install_script": "download_chrome",
+    "custom_is_installed_script": "is_chrome_installed"
+  },
+
+  {
+    "id": "chrome",
+    "version": "canary",
+    "bitness": 64,
+    "url": "downloaded via @puppeteers/browsers script, but a dummy directive is placed here so emsdk understands this Tool to be downloaded from the web",
+    "git_branch": "dummy field, to instruct emsdk to attempt to reinstall this tool even if it is installed, to check for new version",
+    "activated_cfg": "EMSDK_ACTIVATED_TEST_BROWSER=%actual_installation_dir%",
+    "activated_env": "EMTEST_BROWSER=%actual_installation_dir%",
+    "custom_install_script": "download_chrome",
+    "custom_is_installed_script": "is_chrome_installed"
   },
 
   {

@@ -4,7 +4,9 @@
 # University of Illinois/NCSA Open Source License.  Both these licenses can be
 # found in the LICENSE file.
 
+import contextlib
 import copy
+import functools
 import json
 import multiprocessing
 import os
@@ -18,6 +20,7 @@ import sys
 import sysconfig
 import tarfile
 import zipfile
+from typing import NoReturn
 
 if os.name == 'nt':
     import ctypes.wintypes
@@ -26,15 +29,17 @@ if os.name == 'nt':
 from urllib.parse import urljoin
 from urllib.request import urlopen
 
+# This check is somewhat mute since olders python version will produce a
+# syntax error before we even get here, but serves as documentation still.
 if sys.version_info < (3, 10):  # ruff: ignore[outdated-version-block]
     print(f'error: emsdk requires python 3.10 or above ({sys.executable} {sys.version})', file=sys.stderr)
     sys.exit(1)
 
-emsdk_packages_url = 'https://storage.googleapis.com/webassembly/emscripten-releases-builds/deps/'
+emscripten_releases_builds_url = 'https://storage.googleapis.com/webassembly/emscripten-releases-builds/'
+
+emsdk_packages_url = emscripten_releases_builds_url + 'deps/'
 
 emscripten_releases_repo = 'https://chromium.googlesource.com/emscripten-releases'
-
-emscripten_releases_download_url_template = "https://storage.googleapis.com/webassembly/emscripten-releases-builds/%s/%s/wasm-binaries%s.%s"
 
 # This was previously `master.zip` but we are transitioning to `main` and
 # `HEAD.zip` works for both cases.  In future we could switch this to
@@ -71,7 +76,7 @@ def errlog(msg):
     print(msg, file=sys.stderr)
 
 
-def exit_with_error(msg):
+def exit_with_error(msg) -> NoReturn:
     errlog(f'error: {msg}')
     sys.exit(1)
 
@@ -82,22 +87,21 @@ MSYS = False
 MACOS = False
 LINUX = False
 
-os_override = os.environ.get('EMSDK_OS')
-if os_override:
-    if os_override == 'windows':
-        WINDOWS = True
-    elif os_override == 'linux':
-        LINUX = True
-    elif os_override == 'macos':
-        MACOS = True
-    else:
-        assert False, 'EMSDK_OS must be one of: windows, linux, macos'
+if os_override := os.environ.get('EMSDK_OS'):
+    match os_override:
+        case 'windows':
+            WINDOWS = True
+        case 'linux':
+            LINUX = True
+        case 'macos':
+            MACOS = True
+        case _:
+            assert False, 'EMSDK_OS must be one of: windows, linux, macos'
 else:
     if os.name == 'nt' or ('windows' in os.getenv('SYSTEMROOT', '').lower()) or ('windows' in os.getenv('COMSPEC', '').lower()):
         WINDOWS = True
 
-    msystem = os.getenv('MSYSTEM')
-    if msystem:
+    if msystem := os.getenv('MSYSTEM'):
         MSYS = True
         # Some functions like os.path.normpath() exhibit different behavior between
         # different versions of Python, so we need to distinguish between the MinGW
@@ -150,8 +154,16 @@ elif machine.startswith('aarch64') or machine.lower().startswith('arm64'):
     ARCH = 'arm64'
 elif machine.startswith('arm'):
     ARCH = 'arm'
+elif machine.startswith('s390x'):
+    ARCH = 's390x'
 else:
-    exit_with_error('unknown machine architecture: ' + machine)
+    exit_with_error(f'unknown machine architecture: {machine}')
+
+# Win32 error codes checked via OSError.winerror when calling winreg.
+# Python's standard library does not define Win32 ERROR_* constants, and
+# emsdk avoids third-party dependencies such as pywin32.
+WIN32_ERROR_FILE_NOT_FOUND = 2
+WIN32_ERROR_ACCESS_DENIED = 5
 
 
 # Don't saturate all cores to not steal the whole system, but be aggressive.
@@ -258,7 +270,7 @@ def vswhere(version):
         # of Visual Studio and Build Tools.
         stdout = run_get_output([vswhere_path, '-latest', '-products', '*',
                                  '-prerelease', '-version', f'[{version}.0,{version + 1}.0)',
-                                 '-requires', 'Microsoft.VisualStudio.Component.VC.Tools.' + tools_arch,
+                                 '-requires', f'Microsoft.VisualStudio.Component.VC.Tools.{tools_arch}',
                                  '-property', 'installationPath', '-format', 'json'])
         json_output = json.loads(stdout)
         return str(json_output[0]['installationPath'])
@@ -317,7 +329,7 @@ def remove_tree(d):
                 raise exc_info[1]
         shutil.rmtree(d, onerror=remove_readonly_and_try_again)
     except Exception as e:
-        debug_print('remove_tree threw an exception, ignoring: ' + str(e))
+        debug_print(f'remove_tree threw an exception, ignoring: {e}')
 
 
 def win_set_environment_variable_direct(key, value, system=True):
@@ -334,14 +346,14 @@ def win_set_environment_variable_direct(key, value, system=True):
         return True
     except Exception as e:
         # 'Access is denied.'
-        if e.args[3] == 5:
+        if getattr(e, 'winerror', None) == WIN32_ERROR_ACCESS_DENIED:
             exit_with_error(f"failed to set the environment variable '{key}'! "
                             'Setting environment variables permanently requires administrator access. '
                             'Please rerun this command with administrative privileges. '
                             'This can be done for example by holding down the Ctrl and Shift keys '
                             'while opening a command prompt in start menu.')
         errlog(f'Failed to write environment variable {key}:')
-        errlog(str(e))
+        errlog(e)
         return False
     finally:
         if folder is not None:
@@ -351,7 +363,7 @@ def win_set_environment_variable_direct(key, value, system=True):
 def win_get_environment_variable(key, system=True, user=True, fallback=True):
     if (not system and not user and fallback):
         # if no --system or --permanent flag is provided use shell's value
-        return os.environ[key]
+        return os.environ.get(key)
     try:
         folder = None
         try:
@@ -368,18 +380,18 @@ def win_get_environment_variable(key, system=True, user=True, fallback=True):
             # need to be precise not to set these back to system registry, or
             # expansion items would be lost.
             if fallback:
-                return os.environ[key]
+                return os.environ.get(key)
             return None
         finally:
             if folder is not None:
                 folder.Close()
 
     except Exception as e:
-        # this catch is if both the registry key threw an exception and the key is not in os.environ
-        if e.args[0] != 2:
-            # 'The system cannot find the file specified.'
+        # Catch any unexpected error (e.g. closing the registry key).
+        # 'The system cannot find the file specified.'
+        if getattr(e, 'winerror', None) != WIN32_ERROR_FILE_NOT_FOUND:
             errlog(f'Failed to read environment variable {key}:')
-            errlog(str(e))
+            errlog(e)
         return None
     return value
 
@@ -398,8 +410,8 @@ def win_set_environment_variable(key, value, system, user):
                 cmd = ['REG', 'DELETE', 'SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment', '/V', key, '/f']
             else:
                 cmd = ['REG', 'DELETE', 'HKCU\\Environment', '/V', key, '/f']
-            debug_print(str(cmd))
-            subprocess.call(cmd, stdout=subprocess.PIPE)
+            debug_print(cmd)
+            subprocess.run(cmd, stdout=subprocess.DEVNULL)
         except Exception:
             return False
         return True
@@ -414,15 +426,15 @@ def win_set_environment_variable(key, value, system, user):
                             'A value this long cannot be set via command line: please add the environment variable '
                             'specified above to system environment manually via Control Panel.')
         cmd = ['SETX', key, value]
-        debug_print(str(cmd))
-        retcode = subprocess.call(cmd, stdout=subprocess.PIPE)
+        debug_print(cmd)
+        retcode = subprocess.run(cmd, stdout=subprocess.DEVNULL).returncode
         if retcode != 0:
             errlog(f'ERROR! Failed to set environment variable {key}={value}. You may need to set it manually.')
         else:
             return True
     except Exception as e:
         errlog(f'ERROR! Failed to set environment variable {key}={value}:')
-        errlog(str(e))
+        errlog(e)
         errlog('You may need to set it manually.')
 
     return False
@@ -459,7 +471,7 @@ def win_set_environment_variables(env_vars_to_add, system, user):
           SMTO_BLOCK,        # fuFlags: Wait for message to be sent or timeout
           100)               # uTimeout: 100ms
     except Exception as e:
-        errlog('SendMessageTimeout failed with error: ' + str(e))
+        errlog(f'SendMessageTimeout failed with error: {e}')
 
 
 def win_delete_environment_variable(key, system=True, user=True):
@@ -495,7 +507,7 @@ def is_nonempty_directory(path):
 
 def run(cmd, cwd=None, check=True):
     debug_print(f'run(cmd={cmd}, cwd={cwd})')
-    returncode = subprocess.call(cmd, cwd=cwd, env=os.environ.copy())
+    returncode = subprocess.call(cmd, cwd=cwd)
     if returncode != 0 and check:
         errlog(f'{cmd} failed with error code {returncode}')
     return returncode
@@ -588,7 +600,7 @@ def unzip(source_filename, dest_dir):
                 # directory name, if we are stripping that away.
                 if common_subdir:
                     assert member.filename.startswith(common_subdir), f'unexpected filename {member.filename}'
-                    stripped_filename = '.' + member.filename[len(common_subdir):]
+                    stripped_filename = '.' + member.filename.removeprefix(common_subdir)
                     final_dst_filename = os.path.join(dest_dir, stripped_filename)
                     # Check if a directory
                     if stripped_filename.endswith('/'):
@@ -630,10 +642,7 @@ def path_points_to_directory(path):
     suffix = path[last_dot:]
     # Very simple logic for the only file suffixes used by emsdk downloader. Other
     # suffixes, like 'clang-3.2' are treated as dirs.
-    if suffix in {'.exe', '.zip', '.txt'}:
-        return False
-    else:
-        return True
+    return suffix not in {'.exe', '.zip', '.txt'}
 
 
 def get_content_length(download):
@@ -652,9 +661,7 @@ def get_download_target(url, dstpath, filename_prefix=''):
 
     # Treat all relative destination paths as relative to the SDK root directory,
     # not the current working directory.
-    file_name = sdk_path(file_name)
-
-    return file_name
+    return sdk_path(file_name)
 
 
 def download_with_curl(url, file_name):
@@ -709,6 +716,24 @@ def download_with_urllib(url, file_name):
     debug_print(f'finished downloading ({file_size_dl} bytes)')
 
 
+def apply_mirror_url(url):
+    """If EMSDK_MIRROR_URL is set, redirect downloads from the default
+    emscripten-releases-builds storage bucket to the given mirror.
+    """
+    mirror = os.environ.get('EMSDK_MIRROR_URL')
+
+    if not mirror or not url.startswith(emscripten_releases_builds_url):
+        return url
+
+    if not mirror.endswith('/'):
+        mirror += '/'
+
+    mirror_url = mirror + url.removeprefix(emscripten_releases_builds_url)
+    debug_print(f'using mirror: {url} -> {mirror_url}')
+
+    return mirror_url
+
+
 def download_file(url, dstpath, filename_prefix=''):
     """On success, returns the filename on the disk pointing to the destination file that was produced
     On failure, returns None.
@@ -721,6 +746,8 @@ def download_file(url, dstpath, filename_prefix=''):
         return file_name
 
     mkdir_p(os.path.dirname(file_name))
+
+    url = apply_mirror_url(url)
 
     try:
         # Use curl on macOS or when EMSDK_USE_CURL is set to avoid
@@ -766,8 +793,11 @@ def git_repo_version(repo_path):
     return stdout.strip()
 
 
-def git_recent_commits(repo_path, n=20):
-    stdout = run_get_output([GIT(), 'log', '-n', str(n), '--pretty="%H"'], cwd=repo_path)
+def git_recent_commits(repo_path, n=20, exclude=None):
+    cmd = [GIT(), 'log', '-n', str(n), '--pretty="%H"']
+    if exclude:
+        cmd += ['--', '.', f':(exclude){exclude}']
+    stdout = run_get_output(cmd, cwd=repo_path)
     return stdout.strip().replace('\r', '').replace('"', '').split('\n')
 
 
@@ -814,15 +844,15 @@ def git_pull(repo_path, branch_or_tag, remote_name='origin'):
         if target_is_tag:
             ret = run([GIT(), 'checkout', '--recurse-submodules', '--quiet', branch_or_tag], repo_path)
         else:
-            local_branch_prefix = (remote_name + '_') if remote_name != 'origin' else ''
-            ret = run([GIT(), 'checkout', '--recurse-submodules', '--quiet', '-B', local_branch_prefix + branch_or_tag,
-                       '--track', remote_name + '/' + branch_or_tag], repo_path)
+            local_branch_prefix = f'{remote_name}_' if remote_name != 'origin' else ''
+            ret = run([GIT(), 'checkout', '--recurse-submodules', '--quiet', '-B', f'{local_branch_prefix}{branch_or_tag}',
+                       '--track', f'{remote_name}/{branch_or_tag}'], repo_path)
         if ret != 0:
             return False
         if not target_is_tag:
             # update branch to latest (not needed for tags)
             # this line assumes that the user has not gone and made local changes to the repo
-            ret = run([GIT(), 'merge', '--ff-only', remote_name + '/' + branch_or_tag], repo_path)
+            ret = run([GIT(), 'merge', '--ff-only', f'{remote_name}/{branch_or_tag}'], repo_path)
         if ret != 0:
             return False
         run([GIT(), 'submodule', 'update', '--init'], repo_path, check=False)
@@ -830,7 +860,7 @@ def git_pull(repo_path, branch_or_tag, remote_name='origin'):
         errlog('git operation failed!')
         return False
     print(f"Successfully updated and checked out branch/tag '{branch_or_tag}' on repository '{repo_path}'")
-    print("Current repository version: " + git_repo_version(repo_path))
+    print(f'Current repository version: {git_repo_version(repo_path)}')
     return True
 
 
@@ -862,9 +892,9 @@ def llvm_build_dir(tool):
     bitness_suffix = '_32' if tool.bitness == 32 else '_64'
 
     if tool.git_branch:
-        build_dir = 'build_' + tool.git_branch.replace(os.sep, '-') + generator_suffix + bitness_suffix
+        build_dir = f"build_{tool.git_branch.replace(os.sep, '-')}{generator_suffix}{bitness_suffix}"
     else:
-        build_dir = 'build_' + tool.version + generator_suffix + bitness_suffix
+        build_dir = f'build_{tool.version}{generator_suffix}{bitness_suffix}'
     return build_dir
 
 
@@ -922,6 +952,7 @@ def find_cmake():
         cmake_exe = os.path.join(tool_path, cmake_exe)
         if os.path.isfile(cmake_exe):
             return cmake_exe
+        return None
 
     # 1. If user has activated a specific cmake tool, then use that tool to configure the build.
     for tool in reversed(tools):
@@ -966,17 +997,17 @@ def make_build(build_root, build_type):
         # To enable each MSBuild.exe instance to also compile several .cpp files in parallel inside a single project, pass the extra
         # MSBuild.exe specific "Multi-ToolTask" (MTT) setting /p:CL_MPCount. This enables each MSBuild.exe to parallelize builds wide.
         # This requires CMake 3.12 or newer.
-        make += ['-j', str(CPU_CORES), '--', '/p:CL_MPCount=' + str(CPU_CORES)]
+        make += ['-j', str(CPU_CORES), '--', f'/p:CL_MPCount={CPU_CORES}']
     else:
         # Pass -j to native make, CMake might not support -j option.
         make += ['--', '-j', str(CPU_CORES)]
 
     # Build
-    print('Running build: ' + str(make))
+    print(f'Running build: {make}')
     ret = subprocess.call(make, cwd=build_root, env=build_env())
     if ret != 0:
         errlog(f'Build failed with exit code {ret}!')
-        errlog('Working directory: ' + build_root)
+        errlog(f'Working directory: {build_root}')
         return False
 
     return True
@@ -999,7 +1030,7 @@ def cmake_configure(generator, build_root, src_root, build_type, extra_cmake_arg
     if not os.path.isdir(build_root):
         # Create build output directory if it doesn't yet exist.
         os.mkdir(build_root)
-    cmdline = [find_cmake(), '-DCMAKE_BUILD_TYPE=' + build_type, '-DPYTHON_EXECUTABLE=' + sys.executable]
+    cmdline = [find_cmake(), f'-DCMAKE_BUILD_TYPE={build_type}', f'-DPYTHON_EXECUTABLE={sys.executable}']
     if generator:
         cmdline += ['-G', generator]
     # Target macOS 11.0 Big Sur at minimum, to support older Mac devices.
@@ -1021,14 +1052,14 @@ def cmake_configure(generator, build_root, src_root, build_type, extra_cmake_arg
 
     # Create a file 'recmake.bat/sh' in the build root that user can call to
     # manually recmake the build tree with the previous build params
-    re_cmake_script = os.path.join(build_root, 'recmake.' + ('bat' if WINDOWS else 'sh'))
+    re_cmake_script = os.path.join(build_root, 'recmake.bat' if WINDOWS else 'recmake.sh')
     write_file(re_cmake_script, ' '.join(map(quote_parens, cmdline)))
     try:
         subprocess.check_call(cmdline, cwd=build_root, env=build_env())
     except Exception as e:
         errlog('CMake invocation failed due to exception')
         errlog(f'Working directory: {build_root}')
-        errlog(str(e))
+        errlog(e)
         return False
 
     return True
@@ -1076,7 +1107,7 @@ def get_generator_and_config_args(tool):
         # Instead of appending it into the CMake generator line, it is specified
         # with a -A arch parameter.
         args += ['-A', cmake_target_platform(tool)]
-        args += ['-Thost=' + cmake_host_platform()]
+        args += [f'-Thost={cmake_host_platform()}']
     elif 'Visual Studio' in CMAKE_GENERATOR and tool.bitness == 64:
         cmake_generator += ' Win64'
         args += ['-Thost=x64']
@@ -1118,20 +1149,22 @@ def build_llvm(tool):
 
     enable_assertions = ENABLE_LLVM_ASSERTIONS.lower() == 'on' or (ENABLE_LLVM_ASSERTIONS == 'auto' and build_type.lower() not in {'release', 'minsizerel'})
 
-    if ARCH in {'x86', 'x86_64'}:
-        targets_to_build = 'WebAssembly;X86'
-    elif ARCH == 'arm':
-        targets_to_build = 'WebAssembly;ARM'
-    elif ARCH == 'arm64':
-        targets_to_build = 'WebAssembly;AArch64'
-    else:
-        targets_to_build = 'WebAssembly'
+    match ARCH:
+        case 'x86' | 'x86_64':
+            targets_to_build = 'WebAssembly;X86'
+        case 'arm':
+            targets_to_build = 'WebAssembly;ARM'
+        case 'arm64':
+            targets_to_build = 'WebAssembly;AArch64'
+        case _:
+            targets_to_build = 'WebAssembly'
     cmake_generator, args = get_generator_and_config_args(tool)
-    args += ['-DLLVM_TARGETS_TO_BUILD=' + targets_to_build,
+    assertions_arg = 'ON' if enable_assertions else 'OFF'
+    args += [f'-DLLVM_TARGETS_TO_BUILD={targets_to_build}',
              '-DLLVM_INCLUDE_EXAMPLES=OFF',
-             '-DLLVM_INCLUDE_TESTS=' + tests_arg,
-             '-DCLANG_INCLUDE_TESTS=' + tests_arg,
-             '-DLLVM_ENABLE_ASSERTIONS=' + ('ON' if enable_assertions else 'OFF'),
+             f'-DLLVM_INCLUDE_TESTS={tests_arg}',
+             f'-DCLANG_INCLUDE_TESTS={tests_arg}',
+             f'-DLLVM_ENABLE_ASSERTIONS={assertions_arg}',
              # Disable optional LLVM dependencies, these can cause unwanted .so dependencies
              # that prevent distributing the generated compiler for end users.
              '-DLLVM_ENABLE_LIBXML2=OFF', '-DLLDB_ENABLE_LIBEDIT=OFF',
@@ -1148,16 +1181,14 @@ def build_llvm(tool):
     # upstream LLVM.
     args += ['-DLLVM_TEMPORARILY_ALLOW_OLD_TOOLCHAIN=ON']
 
-    if os.getenv('LLVM_CMAKE_ARGS'):
-        extra_args = os.environ['LLVM_CMAKE_ARGS'].split(',')
-        print('Passing the following extra arguments to LLVM CMake configuration: ' + str(extra_args))
+    if llvm_cmake_args := os.getenv('LLVM_CMAKE_ARGS'):
+        extra_args = llvm_cmake_args.split(',')
+        print(f'Passing the following extra arguments to LLVM CMake configuration: {extra_args}')
         args += extra_args
 
     cmakelists_dir = os.path.join(llvm_src_root, 'llvm')
 
-    success = cmake_configure_and_build(cmake_generator, build_root, cmakelists_dir, build_type, args)
-
-    return success
+    return cmake_configure_and_build(cmake_generator, build_root, cmakelists_dir, build_type, args)
 
 
 def build_ninja(tool):
@@ -1239,6 +1270,34 @@ def build_ccache(tool):
     return success
 
 
+def download_chrome(tool):
+    debug_print(f'download_chrome({tool})')
+
+    # Is already downloaded?
+    if tool.version not in {'stable', 'canary'} and is_chrome_installed(tool):
+        print(f'Chrome {tool.version} already downloaded. Skipping.')
+        return True
+
+    # Use NPM puppeteer/browsers to install chrome.
+
+    node_env, node_path = get_node_env()
+    npx = os.path.join(os.path.abspath(node_path), 'npx' + ('.cmd' if WINDOWS else ''))
+    print(f'Node: {npx}')
+    cmd = [npx, '@puppeteer/browsers', 'install', f'chrome@{tool.version}']
+    print(cmd)
+    output = subprocess.check_output(cmd, env=node_env, text=True)
+    chrome_path = output[output.find(' ') + 1:].strip()
+    print(f'Chrome: {chrome_path}')
+
+    # Create a pretend alias which maps the emsdk path to the actually installed version.
+    pretend_version_dir = os.path.normpath(tool.installation_path())
+    actual_file = os.path.join(pretend_version_dir, 'actual.txt')
+    os.makedirs(pretend_version_dir, exist_ok=True)
+    write_file(actual_file, os.path.relpath(chrome_path, EMSDK_PATH))
+
+    return True
+
+
 def download_firefox(tool):
     debug_print(f'download_firefox({tool})')
 
@@ -1276,7 +1335,7 @@ def download_firefox(tool):
     else:
         firefox_version = os.path.basename(scraper.filename).split("firefox-")[1].split(".en-US")[0]
 
-    print('Target Firefox version: ' + firefox_version)
+    print(f'Target Firefox version: {firefox_version}')
     if tool.version in {'latest', 'latest-esr', 'latest-beta', 'nightly'}:
         pretend_version_dir = os.path.normpath(tool.installation_path())
         orig_version = tool.version
@@ -1297,7 +1356,7 @@ def download_firefox(tool):
             write_file(os.path.join(pretend_version_dir, 'actual.txt'), os.path.relpath(root, EMSDK_PATH))
 
     # Check if already installed
-    print('Firefox installation root directory: ' + root)
+    print(f'Firefox installation root directory: {root}')
     exe_dir = os.path.join(root, 'Contents', 'MacOS') if MACOS else root
     firefox_exe = os.path.join(exe_dir, exe_suffix('firefox'))
     if os.path.isfile(firefox_exe):
@@ -1305,16 +1364,16 @@ def download_firefox(tool):
         save_actual_version()
         return True
 
-    print('Downloading Firefox from ' + scraper.url)
+    print(f'Downloading Firefox from {scraper.url}')
     filename = scraper.download()
-    print('Finished downloading ' + filename)
+    print(f'Finished downloading {filename}')
 
     if not MACOS:
         os.makedirs(root, exist_ok=True)
 
     if extension == 'exe':
         # Uncompress the NSIS installer to 'install' Firefox
-        run(['C:\\Program Files\\7-Zip\\7z.exe', 'x', '-y', filename, '-o' + root])
+        run(['C:\\Program Files\\7-Zip\\7z.exe', 'x', '-y', filename, f'-o{root}'])
 
     if '.tar.' in filename:
         if filename.endswith('.tar.bz2'):
@@ -1358,7 +1417,7 @@ def download_firefox(tool):
     # Remove a redundant subdirectory by moving installed files up one directory.
     if collapse_subdir and os.path.isdir(collapse_subdir):
         # Rename the parent subdirectory first, since we will be handling a nested `firefox/firefox/`
-        collapse = collapse_subdir + '_temp_renamed'
+        collapse = f'{collapse_subdir}_temp_renamed'
         os.rename(collapse_subdir, collapse)
 
         # Move all files up by one directory
@@ -1401,6 +1460,15 @@ def download_firefox(tool):
     return os.path.isfile(firefox_exe)
 
 
+def is_chrome_installed(tool):
+    actual_file = os.path.join(tool.installation_dir(), 'actual.txt')
+    if not os.path.isfile(actual_file):
+        return False
+
+    chrome_exe = sdk_path(read_file(actual_file))
+    return os.path.isfile(chrome_exe)
+
+
 def is_firefox_installed(tool):
     actual_file = os.path.join(tool.installation_dir(), 'actual.txt')
     if not os.path.isfile(actual_file):
@@ -1417,12 +1485,13 @@ def find_latest_installed_tool(name):
     for t in reversed(tools):
         if t.id == name and t.is_installed():
             return t
+    return None
 
 
 def get_node_env():
     node_tool = find_latest_installed_tool('node')
     if node_tool:
-        node_path = node_tool.expand_vars(node_tool.activated_path)
+        node_path = sdk_path(node_tool.expand_vars(node_tool.activated_path))
     else:
         npm_fallback = shutil.which('npm')
         if not npm_fallback:
@@ -1432,7 +1501,7 @@ def get_node_env():
         node_path = os.path.dirname(npm_fallback)
 
     env = os.environ.copy()
-    env["PATH"] = node_path + os.pathsep + env["PATH"]
+    env["PATH"] = f'{node_path}{os.pathsep}{env["PATH"]}'
     return env, node_path
 
 
@@ -1452,11 +1521,12 @@ def emscripten_npm_setup(directory):
     return True
 
 
-def sdk_post_install():
+def sdk_post_install(sdk):
     """Older versions of the sdk did not include the node_modules directory
     and require `npm ci` to be run post-install
     """
-    emscripten_dir = os.path.join(EMSDK_PATH, 'upstream', 'emscripten')
+    emscripten_dir = find_emscripten_root(sdk.dependencies())
+    assert emscripten_dir
     if os.path.exists(os.path.join(emscripten_dir, 'node_modules')):
         return True
 
@@ -1476,7 +1546,7 @@ def emscripten_install(tool):
             subprocess.check_call([sys.executable, os.path.join(directory, 'bootstrap.py')],
                                   cwd=directory, stdin=subprocess.DEVNULL, env=env, text=True)
         except subprocess.CalledProcessError as e:
-            errlog(f'Error running {e!s}')
+            errlog(f'Error running {e}')
             return False
 
         print('Done running: Emscripten bootstrap')
@@ -1492,8 +1562,7 @@ def binaryen_build_root(tool):
     if build_root.endswith(('/', '\\')):
         build_root = build_root[:-1]
     generator_prefix = cmake_generator_prefix()
-    build_root = f'{build_root}{generator_prefix}_{tool.bitness}bit_binaryen'
-    return build_root
+    return f'{build_root}{generator_prefix}_{tool.bitness}bit_binaryen'
 
 
 def uninstall_binaryen(tool):
@@ -1519,9 +1588,8 @@ def build_binaryen_tool(tool):
     args += ['-DENABLE_WERROR=0']  # -Werror is not useful for end users
     args += ['-DBUILD_TESTS=0']  # We don't want to build or run tests
 
-    if 'Visual Studio' in CMAKE_GENERATOR:
-        if BUILD_FOR_TESTING:
-            args += ['-DRUN_STATIC_ANALYZER=1']
+    if 'Visual Studio' in CMAKE_GENERATOR and BUILD_FOR_TESTING:
+        args += ['-DRUN_STATIC_ANALYZER=1']
 
     success = cmake_configure_and_build(cmake_generator, build_root, src_root, build_type, args)
 
@@ -1588,7 +1656,7 @@ def get_required_path(active_tools):
     path_add = [to_native_path(EMSDK_PATH)]
     for tool in active_tools:
         if tool.activated_path:
-            path = to_native_path(tool.expand_vars(tool.activated_path))
+            path = to_native_path(sdk_path(tool.expand_vars(tool.activated_path)))
             # If the tool has an activated_path_skip attribute then we don't add
             # the tools path to the users path if a program by that name is found
             # in the existing PATH.  This allows us to, for example, add our version
@@ -1625,17 +1693,13 @@ def parse_key_value(line):
 def load_em_config():
     EM_CONFIG_DICT.clear()
     lines = []
-    try:
+    with contextlib.suppress(Exception):
         lines = read_file(EM_CONFIG_PATH).splitlines()
-    except Exception:
-        pass
     for line in lines:
-        try:
+        with contextlib.suppress(Exception):
             key, value = parse_key_value(line)
             if value:
                 EM_CONFIG_DICT[key] = value
-        except Exception:
-            pass
 
 
 def find_emscripten_root(active_tools):
@@ -1653,19 +1717,48 @@ def find_emscripten_root(active_tools):
     return root
 
 
-def fetch_nightly_node_versions():
-    url = "https://nodejs.org/download/nightly/"
-    with urlopen(url) as response:
-        html = response.read().decode("utf-8")
+def node_nightly_platform():
+    """Returns a tuple (os, arch, zip_suffix, index_key) that identifies the
+    Node.js Nightly download of the current platform. index_key is the name
+    that https://nodejs.org/download/nightly/index.json uses for that download.
+    """
+    arch = 'arm64' if ARCH == 'arm64' else 'x64'
+    if WINDOWS:
+        return 'win', arch, 'zip', f'win-{arch}-zip'
+    elif MACOS:
+        return 'darwin', arch, 'tar.gz', f'osx-{arch}-tar'
+    else:
+        return 'linux', arch, 'tar.gz', f'linux-{arch}'
 
-    # Regex to capture href values like v7.0.0-nightly2016080175c6d9dd95/
-    pattern = re.compile(r'<a href="(v[0-9]+\.[0-9]+\.[0-9]+-nightly[0-9a-f]+)/">')
-    matches = pattern.findall(html)
-    return matches
+
+def fetch_nightly_node_versions():
+    """Returns the Node.js Nightly versions that can be downloaded for the
+    current platform.
+
+    Node.js does not publish a build for every platform each night, so the
+    newest Nightly version does not necessarily exist for the current platform.
+    """
+    url = "https://nodejs.org/download/nightly/index.json"
+    nightly_index_file = download_file(url, download_dir, filename_prefix='tmp_nodejs_nightly_')
+    if not nightly_index_file:
+        debug_print('Unable to download Nightly Node.js versions!')
+        return []
+    try:
+        index = json.loads(read_file(nightly_index_file))
+    except Exception as e:
+        errlog(f'Error: Unable to parse Nightly Node.js versions from {url}: {e}')
+        return []
+    finally:
+        rmfile(nightly_index_file)
+
+    # Each item looks like
+    # {"version": "v7.0.0-nightly2016080175c6d9dd95", "files": ["linux-x64", "osx-arm64-tar", "win-x64-zip", ...], ...}
+    index_key = node_nightly_platform()[3]
+    return [v['version'] for v in index if index_key in v.get('files', [])]
 
 
 def dir_installed_nightly_node_versions():
-    path = os.path.abspath('node')
+    path = sdk_path('node')
     try:
         return [name for name in os.listdir(path) if os.path.isdir(os.path.join(path, name)) and name.startswith("nightly-")]
     except Exception:
@@ -1675,8 +1768,7 @@ def dir_installed_nightly_node_versions():
 def extract_newest_node_nightly_version(versions):
     def parse(v):
         # example: v7.0.0-nightly2016080175c6d9dd95
-        m = re.search(r'v(\d+)\.(\d+)\.(\d+)-nightly(\d{8})', v)
-        if m:
+        if m := re.search(r'v(\d+)\.(\d+)\.(\d+)-nightly(\d{8})', v):
             major, minor, patch, nightly = m.groups()
             return [int(major), int(minor), int(patch), int(nightly)]
         else:
@@ -1691,9 +1783,12 @@ def extract_newest_node_nightly_version(versions):
 def download_node_nightly(tool):
     nightly_versions = fetch_nightly_node_versions()
     latest_nightly = extract_newest_node_nightly_version(nightly_versions)
+    if not latest_nightly:
+        errlog('Error: Unable to find a Node.js Nightly version to download for this platform!')
+        return False
     print(f'Latest Node.js Nightly download available is "{latest_nightly}"')
 
-    output_dir = os.path.abspath('node/nightly-' + latest_nightly)
+    output_dir = sdk_path(f'node/nightly-{latest_nightly}')
     # Node.js zip structure quirk: Linux and macOS archives have a /bin,
     # Windows does not. Unify the file structures.
     if WINDOWS:
@@ -1702,27 +1797,13 @@ def download_node_nightly(tool):
     if os.path.isdir(output_dir):
         return True
 
+    os_, arch, zip_suffix, _ = node_nightly_platform()
     url = tool.url.replace('%version%', latest_nightly)
-    if WINDOWS:
-        os_ = 'win'
-    elif LINUX:
-        os_ = 'linux'
-    elif MACOS:
-        os_ = 'darwin'
-    else:
-        os_ = ''
-    if platform.machine().lower() in {'x86_64', 'amd64'}:
-        arch = 'x64'
-    elif platform.machine().lower() in {'arm64', 'aarch64'}:
-        arch = 'arm64'
-    if WINDOWS:
-        zip_suffix = 'zip'
-    else:
-        zip_suffix = 'tar.gz'
     url = url.replace('%os%', os_)
     url = url.replace('%arch%', arch)
     url = url.replace('%zip_suffix%', zip_suffix)
-    download_and_extract(url, output_dir)
+    if not download_and_extract(url, output_dir):
+        return False
     write_file(tool.get_version_file_path(), 'node-nightly-64bit')
     return True
 
@@ -1788,10 +1869,10 @@ def generate_em_config(active_tools, permanently_activate, system):
     if supports_cfgdir:
         cfg = cfg.replace(EMSDK_PATH, '$CFGDIR')
     else:
-        cfg = cfg.replace("'" + EMSDK_PATH, "emsdk_path + '")
+        cfg = cfg.replace(f"'{EMSDK_PATH}", "emsdk_path + '")
 
     if os.path.exists(EM_CONFIG_PATH):
-        backup_path = EM_CONFIG_PATH + ".old"
+        backup_path = f'{EM_CONFIG_PATH}.old'
         move_with_overwrite(EM_CONFIG_PATH, backup_path)
 
     write_file(EM_CONFIG_PATH, cfg)
@@ -1812,7 +1893,7 @@ def generate_em_config(active_tools, permanently_activate, system):
         print('- To conveniently access emsdk tools from the command line,')
         print('  consider adding the following directories to your PATH:')
         for p in path_add:
-            print('    ' + p)
+            print(f'    {p}')
         print('- This can be done for the current shell by running:')
         emsdk_env, shell_config_file = get_emsdk_shell_env_configs()
         print(f'    source "{emsdk_env}"')
@@ -1998,16 +2079,19 @@ class Tool:
         # clang-main-64bit, clang-main-32bit and clang-main-64bit each
         # share the same git repo), require that in addition to the installation
         # directory, each item in the activated PATH must exist.
-        if self.activated_path and not os.path.exists(self.expand_vars(self.activated_path)):
+        if self.activated_path and not os.path.exists(sdk_path(self.expand_vars(self.activated_path))):
             content_exists = False
 
         if self.custom_is_installed_script:
-            if self.custom_is_installed_script == 'is_binaryen_installed':
-                return is_binaryen_installed(self)
-            elif self.custom_is_installed_script == 'is_firefox_installed':
-                return is_firefox_installed(self)
-            else:
-                raise Exception(f'Unknown custom_is_installed_script: "{self.custom_is_installed_script}"')
+            match self.custom_is_installed_script:
+                case 'is_binaryen_installed':
+                    return is_binaryen_installed(self)
+                case 'is_firefox_installed':
+                    return is_firefox_installed(self)
+                case 'is_chrome_installed':
+                    return is_chrome_installed(self)
+                case _:
+                    raise Exception(f'Unknown custom_is_installed_script: "{self.custom_is_installed_script}"')
 
         return content_exists and (skip_version_check or self.is_installed_version())
 
@@ -2032,7 +2116,7 @@ class Tool:
 
             # all paths are stored dynamically relative to the emsdk root, so
             # normalize those first.
-            config_value = EM_CONFIG_DICT[key].replace("emsdk_path + '", "'" + EMSDK_PATH).replace("$CFGDIR", EMSDK_PATH)
+            config_value = EM_CONFIG_DICT[key].replace("emsdk_path + '", f"'{EMSDK_PATH}").replace("$CFGDIR", EMSDK_PATH)
             config_value = config_value.strip("'")
             if config_value != value:
                 debug_print(f'{self} is not active, because key="{key}" has value "{config_value}" but should have value "{value}"')
@@ -2064,6 +2148,10 @@ class Tool:
         """
         if self.bitness == 64 and not is_os_64bit():
             return "this tool is only provided for 64-bit OSes"
+        if self.custom_install_script == 'download_node_nightly' and MACOS and ARCH == 'x86_64':
+            # The last Node.js Nightly build for Intel macOS is
+            # v27.0.0-nightly202609233d85c94cfa. Do not install that as "nightly".
+            return "Node.js no longer publishes Nightly builds for Intel macOS"
         return True
 
     def install(self):
@@ -2092,9 +2180,8 @@ class Tool:
             print(f"All SDK components already installed: '{self}'.")
             return False
 
-        if self.custom_install_script == 'sdk_post_install':
-            if not sdk_post_install():
-                exit_with_error('post-install step failed: sdk_post_install')
+        if self.custom_install_script == 'sdk_post_install' and not sdk_post_install(self):
+            exit_with_error('post-install step failed: sdk_post_install')
 
         print(f"Done installing SDK '{self}'.")
         return True
@@ -2119,6 +2206,7 @@ class Tool:
           'build_ccache': build_ccache,
           'download_node_nightly': download_node_nightly,
           'download_firefox': download_firefox,
+          'download_chrome': download_chrome,
         }
         if self.custom_install_script in custom_install_scripts:
             success = custom_install_scripts[self.custom_install_script](self)
@@ -2128,22 +2216,23 @@ class Tool:
             success = download_and_extract(self.url, self.installation_path(),
                                            filename_prefix=getattr(self, 'download_prefix', ''))
         else:
-            assert False, 'unhandled url type: ' + self.url
+            assert False, f'unhandled url type: {self.url}'
 
         if not success:
             exit_with_error("installation failed!")
 
         if self.custom_install_script:
-            if self.custom_install_script == 'emscripten_install':
-                success = emscripten_install(self)
-            elif self.custom_install_script in {'build_llvm', 'build_ninja', 'build_ccache', 'download_node_nightly', 'download_firefox'}:
-                # 'build_llvm' is a special one that does the download on its
-                # own, others do the download manually.
-                pass
-            elif self.custom_install_script == 'build_binaryen':
-                success = build_binaryen_tool(self)
-            else:
-                raise Exception(f'Unknown custom_install_script: "{self.custom_install_script}"')
+            match self.custom_install_script:
+                case 'emscripten_install':
+                    success = emscripten_install(self)
+                case 'build_llvm' | 'build_ninja' | 'build_ccache' | 'download_node_nightly' | 'download_firefox' | 'download_chrome':
+                    # 'build_llvm' is a special one that does the download on its
+                    # own, others do the download manually.
+                    pass
+                case 'build_binaryen':
+                    success = build_binaryen_tool(self)
+                case _:
+                    raise Exception(f'Unknown custom_install_script: "{self.custom_install_script}"')
 
         if not success:
             exit_with_error("installation failed!")
@@ -2153,8 +2242,7 @@ class Tool:
         # write anything.)
         if self.emscripten_releases_hash:
             emscripten_version_file_path = os.path.join(to_native_path(self.expand_vars(self.activated_path)), 'emscripten-version.txt')
-            version = get_emscripten_release_version(self.emscripten_releases_hash)
-            if version:
+            if version := get_emscripten_release_version(self.emscripten_releases_hash):
                 write_file(emscripten_version_file_path, f'"{version}"\n')
 
         print(f"Done installing tool '{self}'.")
@@ -2217,8 +2305,7 @@ tools_map = {}
 
 def add_tool(tool):
     tool.is_sdk = False
-    existing = find_tool(str(tool))
-    if existing:
+    if existing := find_tool(str(tool)):
         raise Exception(f'Duplicate tool {tool}! Existing:\n{vars(existing)}, New:\n{vars(tool)}')
     tools.append(tool)
     tools_map[str(tool)] = tool
@@ -2231,8 +2318,7 @@ sdks_map = {}
 
 def add_sdk(sdk):
     sdk.is_sdk = True
-    existing = find_sdk(str(sdk))
-    if existing:
+    if existing := find_sdk(str(sdk)):
         raise Exception(f'Duplicate sdk {sdk}! Existing:\n{vars(existing)}, New:\n{vars(sdk)}')
     sdks.append(sdk)
     sdks_map[str(sdk)] = sdk
@@ -2250,7 +2336,7 @@ def find_sdk(name):
 
 
 def is_os_64bit():
-    return ARCH.endswith('64')
+    return ARCH.endswith('64') or ARCH == 's390x'
 
 
 def find_latest_version():
@@ -2315,7 +2401,7 @@ def get_emscripten_releases_tot():
     success = git_clone_checkout_and_pull(emscripten_releases_repo, sdk_path('releases'), 'main')
     if not success:
         exit_with_error('error checking out emscripten-releases repo')
-    recent_releases = git_recent_commits(sdk_path('releases'))
+    recent_releases = git_recent_commits(sdk_path('releases'), exclude='DEPS.tagged-release')
     # The recent releases are the latest hashes in the git repo. There
     # may not be a build for the most recent ones yet; find the last
     # that has uploaded binaries for all platforms.
@@ -2328,7 +2414,7 @@ def get_emscripten_releases_tot():
     ]
 
     def check_binary(release, os_name, arch, ext):
-        url = emscripten_releases_download_url_template % (os_name, release, arch, ext)
+        url = f'{emscripten_releases_builds_url}{os_name}/{release}/wasm-binaries{arch}.{ext}'
         try:
             urlopen(url)
             return True
@@ -2376,24 +2462,10 @@ def load_legacy_binaryen_tags():
     return read_file(sdk_path('legacy-binaryen-tags.txt')).splitlines()
 
 
-def remove_prefix(s, prefix):
-    if s.startswith(prefix):
-        return s[len(prefix):]
-    else:
-        return s
-
-
-def remove_suffix(s, suffix):
-    if s.endswith(suffix):
-        return s[:len(s) - len(suffix)]
-    else:
-        return s
-
-
 def load_file_index_list(filename):
     """filename should be one of: 'llvm-precompiled-tags-32bit.txt', 'llvm-precompiled-tags-64bit.txt'"""
     items = read_file(sdk_path(filename)).splitlines()
-    items = [remove_suffix(remove_suffix(remove_prefix(x, 'emscripten-llvm-e'), '.tar.gz'), '.zip').strip() for x in items]
+    items = [x.removeprefix('emscripten-llvm-e').removesuffix('.tar.gz').removesuffix('.zip').strip() for x in items]
     items = [x for x in items if 'latest' not in x and len(x) > 0]
 
     # Sort versions from oldest to newest (the default sort would be
@@ -2401,17 +2473,15 @@ def load_file_index_list(filename):
     return sorted(items, key=version_key)
 
 
+@functools.cache
 def load_releases_info():
     """Load the json info for emscripten-releases."""
-    if not hasattr(load_releases_info, 'cached_info'):
-        try:
-            text = read_file(sdk_path('emscripten-releases-tags.json'))
-            load_releases_info.cached_info = json.loads(text)
-        except Exception as e:
-            print('Error parsing emscripten-releases-tags.json!')
-            exit_with_error(str(e))
-
-    return load_releases_info.cached_info
+    try:
+        text = read_file(sdk_path('emscripten-releases-tags.json'))
+        return json.loads(text)
+    except Exception as e:
+        print('Error parsing emscripten-releases-tags.json!')
+        exit_with_error(e)
 
 
 def get_installed_sdk_version():
@@ -2445,8 +2515,7 @@ def load_releases_tags():
 
 def load_releases_versions():
     info = load_releases_info()
-    versions = list(info['releases'].keys())
-    return versions
+    return list(info['releases'].keys())
 
 
 def load_sdk_manifest():
@@ -2467,28 +2536,7 @@ def load_sdk_manifest():
         for dep in sdk.deps:
             tool = find_tool(dep)
             if not tool:
-                debug_print('missing dependency: ' + dep)
-                return False
-        return True
-
-    def cmp_version(ver, cmp_operand, reference):
-        if cmp_operand == '<=':
-            return version_key(ver) <= version_key(reference)
-        if cmp_operand == '<':
-            return version_key(ver) < version_key(reference)
-        if cmp_operand == '>=':
-            return version_key(ver) >= version_key(reference)
-        if cmp_operand == '>':
-            return version_key(ver) > version_key(reference)
-        if cmp_operand == '==':
-            return version_key(ver) == version_key(reference)
-        if cmp_operand == '!=':
-            return version_key(ver) != version_key(reference)
-        raise Exception(f'Invalid cmp_operand "{cmp_operand}"!')
-
-    def passes_filters(param, ver, filters):
-        for v in filters:
-            if v[0] == param and not cmp_version(ver, v[1], v[2]):
+                debug_print(f'missing dependency: {dep}')
                 return False
         return True
 
@@ -2617,7 +2665,7 @@ def set_active_tools(tools_to_activate, permanently_activate, system):
         print('Setting the following tools as active:')
         for t in tools:
             print(f'   {t}')
-        print('')
+        print()
 
     generate_em_config(tools_to_activate, permanently_activate, system)
 
@@ -2653,20 +2701,10 @@ def currently_active_tools():
     return active_tools
 
 
-# http://stackoverflow.com/questions/480214/how-do-you-remove-duplicates-from-a-list-in-python-whilst-preserving-order
-def unique_items(seq):
-    seen = set()
-    seen_add = seen.add
-    return [x for x in seq if x not in seen and not seen_add(x)]
-
-
 def normalized_contains(lst, elem):
     """Tests if a path is contained in the given list, but with separators normalized."""
     elem = to_unix_path(elem)
-    for e in lst:
-        if elem == to_unix_path(e):
-            return True
-    return False
+    return any(elem == to_unix_path(e) for e in lst)
 
 
 def to_msys_path(p):
@@ -2705,7 +2743,7 @@ def adjusted_path(tools_to_activate, system=False, user=False):
         else:
             kept_emsdk_tools.append(entry)
 
-    whole_path = unique_items(new_emsdk_tools + kept_emsdk_tools + existing_nonemsdk_path)
+    whole_path = list(dict.fromkeys(new_emsdk_tools + kept_emsdk_tools + existing_nonemsdk_path))
 
     if MSYS:
         # XXX Hack: If running native Windows Python in MSYS prompt where PATH
@@ -2731,7 +2769,7 @@ def get_env_vars_to_add(tools_to_activate, system, user):
         if added_path:
             info('Adding directories to PATH:')
             for item in added_path:
-                info('PATH += ' + item)
+                info(f'PATH += {item}')
             info('')
 
     # A core variable EMSDK points to the root of Emscripten SDK directory.
@@ -2828,13 +2866,12 @@ def construct_env_with_vars(env_vars_to_add):
     # if no such tool is active.
     # Ignore certain keys that are inputs to emsdk itself.
     ignore_keys = {'EMSDK_POWERSHELL', 'EMSDK_CSH', 'EMSDK_CMD', 'EMSDK_BASH', 'EMSDK_FISH',
-                   'EMSDK_NUM_CORES', 'EMSDK_NOTTY', 'EMSDK_KEEP_DOWNLOADS'}
+                   'EMSDK_NUM_CORES', 'EMSDK_NOTTY', 'EMSDK_KEEP_DOWNLOADS', 'EMSDK_MIRROR_URL'}
     env_keys_to_add = {pair[0] for pair in env_vars_to_add}
     for key in os.environ:
-        if key.startswith('EMSDK_') or key in {'EM_CACHE', 'EM_CONFIG'}:
-            if key not in env_keys_to_add and key not in ignore_keys:
-                info(f'Clearing existing environment variable: {key}')
-                env_string += unset_env(key)
+        if (key.startswith('EMSDK_') or key in {'EM_CACHE', 'EM_CONFIG'}) and key not in env_keys_to_add and key not in ignore_keys:
+            info(f'Clearing existing environment variable: {key}')
+            env_string += unset_env(key)
 
     return env_string
 
@@ -2880,8 +2917,7 @@ def expand_sdk_name(name, activating):
     version = fullname.replace('sdk-', '').replace('releases-', '').replace('-64bit', '').replace('tag-', '')
     sdk = 'sdk-' if not name.startswith('releases-') else ''
     releases_info = load_releases_info()['releases']
-    release_hash = get_release_hash(version, releases_info)
-    if release_hash:
+    if release_hash := get_release_hash(version, releases_info):
         # Known release hash
         full_name = f'{sdk}releases-{release_hash}-64bit'
         print(f"Resolving SDK version '{version}' to '{full_name}'")
@@ -3024,6 +3060,7 @@ def main(args):  # ruff: ignore[complex-structure, too-many-return-statements, t
 
        Environment:
           EMSDK_KEEP_DOWNLOADS=1     - if you want to keep the downloaded archives.
+          EMSDK_MIRROR_URL=url       - download prebuilt binaries from this mirror instead of `storage.googleapis.com`
           EMSDK_NOTTY=1              - override isatty() result (mainly to log progress).
           EMSDK_NUM_CORES=n          - limit parallelism to n cores.
           EMSDK_VERBOSE=1            - very verbose output, useful for debugging.
@@ -3044,6 +3081,7 @@ def main(args):  # ruff: ignore[complex-structure, too-many-return-statements, t
                 value = args[i + 1]
                 del args[i:i + 2]
                 return value
+        return None
 
     arg_old = extract_bool_arg('--old')
     arg_deps = extract_bool_arg('--deps')
@@ -3075,8 +3113,7 @@ def main(args):  # ruff: ignore[complex-structure, too-many-return-statements, t
     load_sdk_manifest()
 
     # Apply any overrides to git branch names to clone from.
-    forked_url = extract_string_arg('--override-repository')
-    while forked_url:
+    while forked_url := extract_string_arg('--override-repository'):
         tool_name, url_and_refspec = forked_url.split('@')
         t = find_tool(tool_name)
         if not t:
@@ -3086,13 +3123,10 @@ def main(args):  # ruff: ignore[complex-structure, too-many-return-statements, t
             t.url, t.git_branch, t.remote_name = parse_github_url_and_refspec(url_and_refspec)
             debug_print(f'Reading git repository URL "{t.url}" and git branch "{t.git_branch}" for Tool "{tool_name}".')
 
-        forked_url = extract_string_arg('--override-repository')
-
     # Process global args
     for i in range(len(args)):
         if args[i].startswith('--generator='):
-            build_generator = re.match(r'''^--generator=['"]?([^'"]+)['"]?$''', args[i])
-            if build_generator:
+            if build_generator := re.match(r'''^--generator=['"]?([^'"]+)['"]?$''', args[i]):
                 global CMAKE_GENERATOR
                 CMAKE_GENERATOR = build_generator.group(1)
                 args[i] = ''
@@ -3100,10 +3134,9 @@ def main(args):  # ruff: ignore[complex-structure, too-many-return-statements, t
                 errlog(f"Cannot parse CMake generator string: {args[i]}. Try wrapping generator string with quotes")
                 return 1
         elif args[i].startswith('--build='):
-            build_type = re.match(r'^--build=(.+)$', args[i])
+            build_type = args[i].removeprefix('--build=')
             if build_type:
                 global CMAKE_BUILD_TYPE_OVERRIDE
-                build_type = build_type.group(1)
                 build_types = ['Debug', 'MinSizeRel', 'RelWithDebInfo', 'Release']
                 try:
                     build_type_index = [x.lower() for x in build_types].index(build_type.lower())
@@ -3118,7 +3151,7 @@ def main(args):  # ruff: ignore[complex-structure, too-many-return-statements, t
     args = [x for x in args if x]
 
     if cmd == 'list':
-        print('')
+        print()
 
         def installed_sdk_text(name):
             sdk = find_sdk(name)
@@ -3129,14 +3162,14 @@ def main(args):  # ruff: ignore[complex-structure, too-many-return-statements, t
             print()
             print('To install/activate it use:')
             print('         latest')
-            print('')
+            print()
             print('This is equivalent to installing/activating:')
             print(f'         {find_latest_version()}             {installed_sdk_text(find_latest_sdk())}')
-            print('')
+            print()
         else:
             print('Warning: your platform does not have precompiled SDKs available.')
             print('You may install components from source.')
-            print('')
+            print()
 
         print('All recent (non-legacy) installable versions are:')
         releases_versions = sorted(load_releases_versions(), key=version_key, reverse=True)
@@ -3146,9 +3179,7 @@ def main(args):  # ruff: ignore[complex-structure, too-many-return-statements, t
             print(f'         {ver}    {installed_sdk_text(sdk_name)}')
         print()
 
-        # Use array to work around the lack of being able to mutate from enclosing
-        # function.
-        has_partially_active_tools = [False]
+        has_partially_active_tools = False
 
         if sdks:
             def find_sdks(needs_compilation):
@@ -3168,7 +3199,7 @@ def main(args):  # ruff: ignore[complex-structure, too-many-return-statements, t
                     if arg_deps:
                         for dep in sdk.deps:
                             print(f'          - {dep: <25}')
-                print('')
+                print()
             print('The additional following precompiled SDKs are also available for download:')
             print_sdks(find_sdks(False))
 
@@ -3187,24 +3218,25 @@ def main(args):  # ruff: ignore[complex-structure, too-many-return-statements, t
                 return t
 
             def print_tools(t):
+                nonlocal has_partially_active_tools
                 for tool in t:
                     if tool.is_old and not arg_old:
                         continue
                     if tool.can_be_installed() is True:
                         installed = '\tINSTALLED' if tool.is_installed() else ''
                     else:
-                        installed = '\tNot available: ' + tool.can_be_installed()
+                        installed = f'\tNot available: {tool.can_be_installed()}'
                     tool_is_active = tool.is_active()
                     tool_is_env_active = tool_is_active and tool.is_env_active()
                     if tool_is_env_active:
                         active = ' * '
                     elif tool_is_active:
                         active = '(*)'
-                        has_partially_active_tools[0] = has_partially_active_tools[0] or True
+                        has_partially_active_tools = True
                     else:
                         active = '   '
                     print(f'    {active}    {tool!s: <25}{installed}')
-                print('')
+                print()
 
             print('The following precompiled tool packages are available for download:')
             print_tools(find_tools(needs_compilation=False))
@@ -3215,20 +3247,20 @@ def main(args):  # ruff: ignore[complex-structure, too-many-return-statements, t
                 print("There are no tools available. Run 'git pull' to fetch the latest set of tools.")
             else:
                 print("There are no tools available. Run 'emsdk update' to fetch the latest set of tools.")
-            print('')
+            print()
 
         print('Items marked with * are activated for the current user.')
-        if has_partially_active_tools[0]:
+        if has_partially_active_tools:
             env_cmd = 'emsdk_env.bat' if WINDOWS else 'source ./emsdk_env.sh'
+            suffix = ', or call "emsdk activate --permanent <name_of_sdk>" to permanently activate them.' if WINDOWS else '.'
             print('Items marked with (*) are selected for use, '
                   'but your current shell environment is not configured to use them. '
-                  f'Type "{env_cmd}" to set up your current shell to use them' +
-                  (', or call "emsdk activate --permanent <name_of_sdk>" to permanently activate them.' if WINDOWS else '.'))
+                  f'Type "{env_cmd}" to set up your current shell to use them{suffix}')
         if not arg_old:
-            print('')
+            print()
             print("To access the historical archived versions, type 'emsdk list --old'")
 
-        print('')
+        print()
         if is_emsdk_sourced_from_github():
             print('Run "git pull" to pull in the latest list.')
         else:
@@ -3259,7 +3291,7 @@ def main(args):  # ruff: ignore[complex-structure, too-many-return-statements, t
     elif cmd in {'activate', 'deactivate'}:
         if arg_permanent:
             print('Registering active Emscripten environment permanently')
-            print('')
+            print()
 
         tools_to_activate = currently_active_tools()
         for arg in args:
@@ -3294,8 +3326,7 @@ def main(args):  # ruff: ignore[complex-structure, too-many-return-statements, t
         # Process args
         for i in range(len(args)):
             if args[i].startswith('-j'):
-                multicore = re.match(r'^-j(\d+)$', args[i])
-                if multicore:
+                if multicore := re.match(r'^-j(\d+)$', args[i]):
                     CPU_CORES = int(multicore.group(1))
                     args[i] = ''
                 else:

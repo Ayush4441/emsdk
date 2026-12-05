@@ -2,6 +2,46 @@
 # DO NOT MODIFY
 
 EMSCRIPTEN_TAGS = {
+    "7.0.3": struct(
+        hash = "2762556ab2453559dda8ae47fd0649e65afcf424",
+        sha_linux = "d0e4b9cd80a25ec9beeaf3675b0bb5c16ea020adb3526f9de0598cbf09a44313",
+        sha_linux_arm64 = "4680b9346f8d352da5e9c9d6c563160bd7f7b2e17342f5ee43b8131b330977b8",
+        sha_mac = "1ab27debb0ac9b1efc33d62437a95c1bb193423fccb60571a67c126656a76cdf",
+        sha_mac_arm64 = "9f483cb70f2804b57343e26da6ebc6bd02ac549c3ecf6679748be451e1c1872a",
+        sha_win = "b173417d51c3a79e5ce8c33e559f070bd05d2909edd983ad39640f1b47d2237d",
+    ),
+    "7.0.2": struct(
+        hash = "37507073fae362a05ae25400b361901be4d35ce0",
+        sha_linux = "03ac20f024ebbf8c48ce78752d85f4ead6b5e3d5f34d1e031856d87481e53d6c",
+        sha_linux_arm64 = "358ef1b5f321c2385decbde525b1948ec2bbac915d0ad18083bd0737e7848c43",
+        sha_mac = "636318553467fd4fb5ec462008945788b708992b8f7fcc853b99fab973e5dbec",
+        sha_mac_arm64 = "6051fb21ca01fb75fe58e5e0dabbb1cb23629f91cf8e56fc3619d5945d3340fc",
+        sha_win = "c6b72aa4926238a600f5b5422bf011ba4adb7bd2423de1e81b26cea917d3e599",
+    ),
+    "7.0.1": struct(
+        hash = "9146b21a8350e85c9934cf570f7a6ceb7470623b",
+        sha_linux = "aebab2ffa9b758d56db9e41adfacb0bf00f95800970c64f5e6a0ae7631066b5c",
+        sha_linux_arm64 = "7363f0f2516550f83d050befcb8e72f32edf71a5d8e20f64f09102481343841d",
+        sha_mac = "eeafe5c3023d3db9f2397fe48eaa68c8bf50cd449b175e1ec3aca70e042f018d",
+        sha_mac_arm64 = "bd00b4bfb30bf025ce9d3df299d9216a3f6e6b54ba6ffb1c1400e916b3b8ea2d",
+        sha_win = "5a8913d76bd0f36ca575864236fc5049cd25a7cbe5d4d730b9814f50f8755a81",
+    ),
+    "7.0.0": struct(
+        hash = "6afbd83493d647051772d491124187d4e9a0cda9",
+        sha_linux = "6e7c6d26cf8bde31e6cf6a377c113f913cb2d30f4c2d671c1042e1c4bcd16495",
+        sha_linux_arm64 = "db074bba292adcc5873afee310f2365fce580a978ae6f05f8da70b45d2568ae3",
+        sha_mac = "699ec973cd8866e9b59a504379c84423a01ecdc02d5dff577d46b5a938b95dd2",
+        sha_mac_arm64 = "6912ef524fc1173c2b60cd454b04a2e74160c09df73caeb6efc63c122ff88c57",
+        sha_win = "ada8333d584467723321ffe8928fb9dfb64f50bb22cc7c720722aad7fb3163d5",
+    ),
+    "6.0.13": struct(
+        hash = "eb132757325583b787fe9414b09afea9442b72ad",
+        sha_linux = "cda6801012ff3319a539111826ed02a9abd7eff135c2ef261c8941caf5a3763e",
+        sha_linux_arm64 = "18cd1b9df0ef1b6c35648d24cffc8596374a9c02f943ce8e1d2cf468de5033b5",
+        sha_mac = "3b2e7dd84910f7866e8e5f16627410a2f5255507b90963e460d6a7e8c166eefc",
+        sha_mac_arm64 = "3d8ced05935fbef5b3edda4252dce260004860bf8d579617f13d417338aa4cac",
+        sha_win = "937b834b397e33645923794c1a20566a86c63ebc02b213e537c0a86dd380ab6c",
+    ),
     "6.0.12": struct(
         hash = "6e9f6885cb17a3d6c8fd488a5cff730f50aba61d",
         sha_linux = "7b073a102b07eca5a0fe344037681e53162639f3540432456874c0446a5e8fa7",
